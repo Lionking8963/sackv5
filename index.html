@@ -194,6 +194,24 @@
   .plan-btn-big { width: 100%; padding: 16px; border-radius: 12px; border: none; background: linear-gradient(135deg, #3b82f6, #1d4ed8); color: white; font-size: 16px; font-weight: 800; cursor: pointer; margin-bottom: 12px; box-shadow: 0 4px 12px rgba(59,130,246,0.4); }
   .plan-btn-big:active { transform: scale(0.98); }
 
+  /* ===== SESSION BAR (onglet chargement) ===== */
+  .session-bar { display: flex; align-items: center; gap: 8px; background: #1e293b; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  .session-bar .swall { flex: 1; font-size: 13px; color: #94a3b8; }
+  .session-bar .swall strong { color: #f97316; font-size: 16px; }
+  .session-bar .btn-newsession { background: #334155; color: #f1f5f9; border: none; border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+  .session-bar .btn-newsession:active { background: #475569; }
+
+  /* ===== WALL GROUPS (onglet déchargement) ===== */
+  .unload-wall-group { margin-bottom: 12px; }
+  .unload-wall-header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #1e293b; border-radius: 10px 10px 0 0; border-bottom: 1px solid #334155; }
+  .unload-wall-label { font-size: 12px; font-weight: 800; color: #94a3b8; text-transform: uppercase; letter-spacing: .4px; flex: 1; }
+  .unload-wall-count { font-size: 12px; color: #64748b; }
+  .unload-wall-access { font-size: 11px; padding: 2px 7px; border-radius: 6px; font-weight: 700; }
+  .uwaccess-direct { background: #14532d; color: #4ade80; }
+  .uwaccess-warn   { background: #7c2d12; color: #fb923c; }
+  .unload-wall-body { background: #1e293b; border-radius: 0 0 10px 10px; padding: 6px; }
+  .unload-wall-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; padding: 4px; }
+
   /* ===== PLANNING DÉCHARGEMENT ===== */
   .plan-phase { background: #1e293b; border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
   .plan-phase-header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #334155; }
@@ -240,13 +258,17 @@
   <main>
     <!-- CHARGER -->
     <section id="view-load" class="view active">
+      <div class="session-bar">
+        <div class="swall">🧱 Mur en cours : <strong id="session-wall-display">1</strong></div>
+        <button class="btn-newsession" onclick="newLoadSession()">🔄 Nouvelle session</button>
+      </div>
       <div class="regions-grid" id="regions-grid"></div>
     </section>
 
     <!-- DÉCHARGER -->
     <section id="view-unload" class="view">
       <div class="region-filter" id="region-filter"></div>
-      <div class="bags-grid" id="bags-grid"></div>
+      <div id="bags-walls"></div>
       <div class="empty" id="bags-empty" style="display:none;">
         <h3>Aucun sac</h3>
         <p>Sélectionne une région ou ajoute des sacs en mode Chargement</p>
@@ -327,7 +349,7 @@
         <div class="camion-chips" id="camion-chips"></div>
         <!-- Schéma murs (fond → portière) -->
         <div class="truck-schema" id="truck-schema"></div>
-        <div class="truck-ends"><span>⬛ Fond</span><span>🟢 Portière</span></div>
+        <div class="truck-ends"><span>🟢 Portière</span><span>⬛ Fond</span></div>
       </div>
 
       <!-- Sous-onglets -->
@@ -518,7 +540,7 @@ let searchResults = [];
 let lastSearchQueryPhoto = null;
 
 // Sync
-let settings = { webhookUrl: '', deviceName: 'Tel-1', lastSyncAt: null };
+let settings = { webhookUrl: '', deviceName: 'Tel-1', lastSyncAt: null, currentWall: 1 };
 let syncing = false;
 
 // ========== INIT ==========
@@ -526,6 +548,7 @@ async function init() {
   await openDB();
   regions = await dbAll('regions');
   if (regions.length === 0) {
+
     const seed = [
       { name: 'Paris', color: '#ef4444' },
       { name: 'Lyon', color: '#22c55e' },
@@ -536,6 +559,12 @@ async function init() {
     regions = await dbAll('regions');
   }
   await loadSettings();
+  // Restaurer le numéro de mur persisté
+  captureWallNumber = settings.currentWall || 1;
+  const wdisp = document.getElementById('session-wall-display');
+  if (wdisp) wdisp.textContent = captureWallNumber;
+  const wnum = document.getElementById('wall-num-display');
+  if (wnum) wnum.textContent = captureWallNumber;
   render();
   setupNav();
   setupSyncListeners();
@@ -603,44 +632,103 @@ async function renderLoad() {
 
 // ========== DÉCHARGER ==========
 async function renderUnload() {
-  const filter = document.getElementById('region-filter');
-  const grid = document.getElementById('bags-grid');
-  const empty = document.getElementById('bags-empty');
+  const filter   = document.getElementById('region-filter');
+  const wallsEl  = document.getElementById('bags-walls');
+  const empty    = document.getElementById('bags-empty');
+
+  const allBags = await dbAll('bags');
+  // Déterminer les murs (même logique que renderCamion)
+  const hasExplicit = allBags.some(b => b.wallNumber !== undefined && b.wallNumber !== null);
+  const N = allBags.length;
+  const numWalls = hasExplicit
+    ? Math.max(1, ...allBags.map(b => b.wallNumber || 1))
+    : Math.min(N || 1, TRUCK_MAX_WALLS);
+
+  allBags.sort((a, b) => a.createdAt - b.createdAt); // fond→portière
+  allBags.forEach((b, i) => {
+    b._loadWall = hasExplicit ? (b.wallNumber || 1)
+      : Math.min(numWalls, Math.floor(i * numWalls / Math.max(N - 1, 1)) + 1);
+  });
+
+  // Filtre région
   filter.innerHTML = '';
+  const counts = {};
+  for (const b of allBags) counts[b.regionId] = (counts[b.regionId] || 0) + 1;
   const allBtn = document.createElement('button');
   allBtn.textContent = 'Toutes';
   allBtn.style.background = '#475569';
   if (currentFilterRegion === null) allBtn.classList.add('active');
   allBtn.onclick = () => { currentFilterRegion = null; selectedBags.clear(); renderUnload(); };
   filter.appendChild(allBtn);
-  const allBags = await dbAll('bags');
-  const counts = {};
-  for (const b of allBags) counts[b.regionId] = (counts[b.regionId] || 0) + 1;
   for (const r of regions) {
+    if (!counts[r.id]) continue;
     const btn = document.createElement('button');
-    btn.textContent = `${r.name} (${counts[r.id] || 0})`;
+    btn.textContent = `${r.name} (${counts[r.id]})`;
     btn.style.background = r.color;
     if (currentFilterRegion === r.id) btn.classList.add('active');
     btn.onclick = () => { currentFilterRegion = r.id; selectedBags.clear(); renderUnload(); };
     filter.appendChild(btn);
   }
+
   const bags = currentFilterRegion === null ? allBags : allBags.filter(b => b.regionId === currentFilterRegion);
-  bags.sort((a, b) => b.createdAt - a.createdAt);
-  grid.innerHTML = '';
   empty.style.display = bags.length === 0 ? 'block' : 'none';
+  wallsEl.innerHTML = '';
+
+  // Grouper par mur, portière (numWalls) → fond (1)
+  const wallGroups = {};
   for (const b of bags) {
-    const region = regions.find(r => r.id === b.regionId);
-    const card = document.createElement('div');
-    card.className = 'bag-card';
-    if (selectedBags.has(b.id)) card.classList.add('selected');
-    card.innerHTML = `<img src="${b.photo}" alt=""><div class="region-dot" style="background:${region ? region.color : '#64748b'}"></div><div class="check"></div>`;
-    let longPressTimer;
-    card.addEventListener('touchstart', () => { longPressTimer = setTimeout(() => openBagDetail(b.id, 'unload'), 500); });
-    card.addEventListener('touchend', () => clearTimeout(longPressTimer));
-    card.addEventListener('touchmove', () => clearTimeout(longPressTimer));
-    card.onclick = () => toggleBagSelection(b.id);
-    grid.appendChild(card);
+    if (!wallGroups[b._loadWall]) wallGroups[b._loadWall] = [];
+    wallGroups[b._loadWall].push(b);
   }
+  const wallKeys = Object.keys(wallGroups).map(Number).sort((a, b) => b - a); // portière d'abord
+
+  for (const w of wallKeys) {
+    const wBags = wallGroups[w];
+    const isPortiere = w === numWalls;
+    const isFond     = w === 1;
+    const wallLabel  = isPortiere ? `Mur ${w} — Portière 🟢` : isFond ? `Mur ${w} — Fond ⬛` : `Mur ${w}`;
+
+    // Accessibilité de ce mur : murs devant lui (portière-side) tous vides ?
+    const wallsInFront = wallKeys.filter(k => k > w);
+    const bagsInFront  = wallsInFront.reduce((s, k) => s + (wallGroups[k] ? wallGroups[k].length : 0), 0);
+    const accessBadge  = bagsInFront === 0
+      ? `<span class="unload-wall-access uwaccess-direct">✓ Accessible</span>`
+      : `<span class="unload-wall-access uwaccess-warn">${bagsInFront} devant</span>`;
+
+    const group = document.createElement('div');
+    group.className = 'unload-wall-group';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'unload-wall-header';
+    hdr.innerHTML = `
+      <div class="unload-wall-label">${wallLabel}</div>
+      ${accessBadge}
+      <div class="unload-wall-count">${wBags.length} sac${wBags.length > 1 ? 's' : ''}</div>`;
+    group.appendChild(hdr);
+
+    const body = document.createElement('div');
+    body.className = 'unload-wall-body';
+    const grid = document.createElement('div');
+    grid.className = 'unload-wall-grid';
+
+    for (const b of wBags) {
+      const region = regions.find(r => r.id === b.regionId);
+      const card = document.createElement('div');
+      card.className = 'bag-card';
+      if (selectedBags.has(b.id)) card.classList.add('selected');
+      card.innerHTML = `<img src="${b.photo}" alt=""><div class="region-dot" style="background:${region ? region.color : '#64748b'}"></div><div class="check"></div>`;
+      let lpt;
+      card.addEventListener('touchstart', () => { lpt = setTimeout(() => openBagDetail(b.id, 'unload'), 500); });
+      card.addEventListener('touchend',   () => clearTimeout(lpt));
+      card.addEventListener('touchmove',  () => clearTimeout(lpt));
+      card.onclick = () => toggleBagSelection(b.id);
+      grid.appendChild(card);
+    }
+    body.appendChild(grid);
+    group.appendChild(body);
+    wallsEl.appendChild(group);
+  }
+
   document.getElementById('fab-validate').style.display = selectedBags.size > 0 ? 'flex' : 'none';
   document.getElementById('fab-validate').innerHTML = '✓ ' + selectedBags.size;
 }
@@ -857,7 +945,7 @@ async function renderCamion() {
   }
   const maxInWall = Math.max(1, ...Object.values(wallBags).map(a => a.length));
 
-  // Afficher fond (numWalls) → portière (1)
+  // Afficher portière (numWalls = dernier chargé) → fond (1 = premier chargé), gauche → droite
   for (let w = numWalls; w >= 1; w--) {
     const wBags = wallBags[w] || [];
     const col = document.createElement('div');
@@ -999,13 +1087,13 @@ async function startCapture(regionId) {
   captureActiveRegionId = regionId;
   captureLabelMode = false;
   captureSessionCount = 0;
-  captureWallNumber = 1;
+  // captureWallNumber : NE PAS réinitialiser — persiste jusqu'à "Nouvelle session"
   lastBagIdForLabel = null;
   document.getElementById('capture-region-strip').style.display = 'flex';
   document.getElementById('label-toggle').style.display = '';
   document.getElementById('btn-new-wall').style.display = '';
-  document.getElementById('capture-right-spacer') && (document.querySelector('.capture-right-spacer').style.display = '');
-  document.getElementById('wall-num-display').textContent = '1';
+  document.querySelector('.capture-right-spacer').style.display = '';
+  document.getElementById('wall-num-display').textContent = captureWallNumber;
   document.getElementById('session-counter').style.visibility = 'visible';
   updateCaptureUI();
   try {
@@ -1060,9 +1148,24 @@ function updateCaptureUI() {
 
 function nextWall() {
   captureWallNumber++;
+  settings.currentWall = captureWallNumber;
+  persistSettings();
   document.getElementById('wall-num-display').textContent = captureWallNumber;
+  const wdisp = document.getElementById('session-wall-display');
+  if (wdisp) wdisp.textContent = captureWallNumber;
   toast(`🧱 Mur ${captureWallNumber} commencé`);
   if (navigator.vibrate) navigator.vibrate([40, 20, 40]);
+}
+
+async function newLoadSession() {
+  if (!confirm(`Démarrer une nouvelle session de chargement ?\nLe compteur de murs sera remis à 1.\n(Les sacs déjà enregistrés ne sont pas effacés.)`)) return;
+  captureWallNumber = 1;
+  settings.currentWall = 1;
+  await persistSettings();
+  document.getElementById('session-wall-display').textContent = 1;
+  const wnum = document.getElementById('wall-num-display');
+  if (wnum) wnum.textContent = 1;
+  toast('🔄 Nouvelle session — Mur 1');
 }
 
 function toggleLabelMode() {
@@ -1080,7 +1183,6 @@ function cancelCapture() {
   document.getElementById('label-toggle').style.display = '';
   document.getElementById('btn-new-wall').style.display = '';
   document.querySelector('.capture-right-spacer').style.display = '';
-  captureWallNumber = 1;
   capturePurpose = 'load';
   render();
 }
@@ -1539,6 +1641,10 @@ async function confirmWipe() {
 // l'opérateur les pose côté et continue — coût négligeable.
 const TRUCK_MAX_WALLS  = 7;   // murs de profondeur (4.2m / ~60cm par mur)
 const WALL_TOLERANCE   = 2;   // sacs étrangers par mur = pose-côté rapide, pas un vrai obstacle
+// Effet pyramidal : un mur de sacs n'est pas un plan vertical parfait.
+// L'opérateur range en pyramide (plus haut au centre, plus bas sur les côtés).
+// ~25% des sacs d'un mur sont déjà accessibles latéralement depuis la position d'en face.
+const PYRAMID_FACTOR   = 0.25;
 
 async function launchUnloadingPlan() {
   const allBags = await dbAll('bags');
@@ -1621,12 +1727,15 @@ async function launchUnloadingPlan() {
     const wallDetails = [];    // pour l'affichage
 
     for (let w = 1; w < deepestWall; w++) {
-      const foreignInWall = (wallMap[w].total || 0) - (wallMap[w].byRegion[rId] || 0);
+      const totalInWall   = wallMap[w].total || 0;
+      const foreignInWall = totalInWall - (wallMap[w].byRegion[rId] || 0);
       rawBlockers += foreignInWall;
-      const wallCost = Math.max(0, foreignInWall - WALL_TOLERANCE);
+      // Réduction pyramidale : ~25% des sacs d'un mur sont accessibles latéralement
+      const pyramidBonus  = Math.floor(totalInWall * PYRAMID_FACTOR);
+      const wallCost = Math.max(0, foreignInWall - pyramidBonus - WALL_TOLERANCE);
       effectiveCost += wallCost;
       if (wallCost > 0) hardWalls++;
-      wallDetails.push({ w, foreignInWall, wallCost });
+      wallDetails.push({ w, foreignInWall, totalInWall, pyramidBonus, wallCost });
     }
 
     // Accessibilité par sac
@@ -1634,9 +1743,10 @@ async function launchUnloadingPlan() {
     const bagsWithAccess = sortedDoorFirst.map(b => {
       let rawB = 0, netB = 0;
       for (let w = 1; w < b._wall; w++) {
-        const f = (wallMap[w].total || 0) - (wallMap[w].byRegion[rId] || 0);
+        const tot = wallMap[w].total || 0;
+        const f   = tot - (wallMap[w].byRegion[rId] || 0);
         rawB += f;
-        netB += Math.max(0, f - WALL_TOLERANCE);
+        netB += Math.max(0, f - Math.floor(tot * PYRAMID_FACTOR) - WALL_TOLERANCE);
       }
       return { ...b, rawBlockers: rawB, netBlockers: netB };
     });
@@ -1661,10 +1771,9 @@ async function launchUnloadingPlan() {
     <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">Vue de dessus — chaque colonne = un mur pleine hauteur</div>
     <div style="display:flex;gap:3px;align-items:flex-end;margin-bottom:6px;">`;
 
-  for (let w = numWalls; w >= 1; w--) {  // fond → portière
+  // Afficher portière (_wall=1) → fond (_wall=numWalls), gauche → droite
+  for (let w = 1; w <= numWalls; w++) {
     const wData = wallMap[w];
-    const label = w === 1 ? '🟢' : w === numWalls ? '⬛' : '';
-    // segments colorés par région dans ce mur
     let segHtml = '';
     for (const r of regions) {
       const cnt = wData.byRegion[r.id] || 0;
@@ -1676,7 +1785,7 @@ async function launchUnloadingPlan() {
     wallSchemaHtml += `
       <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;">
         <div style="width:100%;height:50px;background:#0f172a;border-radius:4px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;">${segHtml}</div>
-        <div style="font-size:9px;color:#64748b;">${w === 1 ? 'Porte' : w === numWalls ? 'Fond' : w}</div>
+        <div style="font-size:9px;color:#64748b;">${w === 1 ? '🟢' : w === numWalls ? '⬛' : w}</div>
       </div>`;
   }
   const sourceLabel = wallSource === 'explicit'
